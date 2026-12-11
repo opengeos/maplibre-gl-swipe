@@ -239,33 +239,12 @@ export class SwipeControl implements IControl {
     // Get initial bounds first (needed for slider positioning)
     this._updateBounds();
 
-    // Create the comparison map overlay as soon as the style is readable, and
-    // defer it only while it is not. `isStyleLoaded()` is no gate for this: both
-    // engines answer `false` while any source still has tiles in flight, and
-    // those loads fire `sourcedata`, not `styledata`, so a mount landing then
-    // (mid-pan, or right after the host resized the map) waited for an
-    // unrelated style edit before showing the pane.
-    if (this._styleOf(this._map)) {
-      this._createComparisonMap();
-    } else {
-      // `styledata` fires for every style change, not only a finished load, so
-      // the first one can still find nothing to build the pane from. The
-      // listener therefore stays on until it succeeds instead of being consumed
-      // by that first event, which would leave the control with no pane at all.
-      const buildWhenReady = () => {
-        if (generation !== this._mountGeneration) return;
-        this._createComparisonMap();
-        if (!this._comparisonMap) return;
-        this._clearComparisonMapHandler();
-        this._setupMapSync();
-        this._applyDefaultSelectionIfPending();
-        this._updateClip();
-        this._updateLayerVisibility();
-        // When starting inactive, keep the comparison view visible and only
-        // lock the slider (handled in the synchronous onAdd path). See #842.
-      };
-      this._comparisonMapHandler = buildWhenReady;
-      this._map.on('styledata', buildWhenReady);
+    // Defer building the comparison map until the swipe tool is active so
+    // dormant controls (e.g., mounted inside ControlGrid with active: false)
+    // do not create an extra WebGL context or paint a split overlay before
+    // the user activates swipe.
+    if (this._state.active) {
+      this._ensureComparisonMap(generation);
     }
 
     // Create UI elements
@@ -317,10 +296,12 @@ export class SwipeControl implements IControl {
     this._updateClip();
     this._updateLayerVisibility();
 
-    // Apply initial active state: when starting inactive, keep the comparison
-    // view visible but lock the slider so it cannot be dragged (see #842).
-    if (!this._state.active) {
-      this._slider?.classList.add('swipe-slider-locked');
+    // Apply initial active state: when starting inactive (before the user has
+    // ever activated swipe), keep the slider hidden so dormant controls do not
+    // draw a vertical divider down the middle of the map.
+    if (!this._state.active && this._slider) {
+      this._slider.style.display = 'none';
+      this._slider.classList.add('swipe-slider-locked');
     }
 
     // Initial panel state (only if the panel was built synchronously above;
@@ -824,10 +805,14 @@ export class SwipeControl implements IControl {
     this._state.active = active;
 
     if (active) {
+      // Build the comparison map lazily if the control mounted inactive.
+      this._ensureComparisonMap(this._mountGeneration);
       // Show slider and clip container, and unlock the slider for dragging
       if (this._slider) this._slider.style.display = '';
       if (this._clipContainer) this._clipContainer.style.display = '';
       this._slider?.classList.remove('swipe-slider-locked');
+      this._updateBounds();
+      this._updateSliderPosition();
       // Resize comparison map after container becomes visible again
       if (this._comparisonMap) {
         this._comparisonMap.resize();
@@ -924,6 +909,37 @@ export class SwipeControl implements IControl {
     if (!this._comparisonMapHandler) return;
     this._map?.off('styledata', this._comparisonMapHandler);
     this._comparisonMapHandler = null;
+  }
+
+  /**
+   * Build the comparison map overlay as soon as the host map's style is
+   * readable, deferring via a `styledata` listener if the style is not ready.
+   */
+  private _ensureComparisonMap(generation: number): void {
+    if (!this._map || this._comparisonMap || this._comparisonMapHandler) return;
+    if (this._styleOf(this._map)) {
+      this._createComparisonMap();
+      if (this._comparisonMap) {
+        this._setupMapSync();
+      }
+    } else {
+      // `styledata` fires for every style change, not only a finished load, so
+      // the first one can still find nothing to build the pane from. The
+      // listener therefore stays on until it succeeds instead of being consumed
+      // by that first event, which would leave the control with no pane at all.
+      const buildWhenReady = () => {
+        if (generation !== this._mountGeneration) return;
+        this._createComparisonMap();
+        if (!this._comparisonMap) return;
+        this._clearComparisonMapHandler();
+        this._setupMapSync();
+        this._applyDefaultSelectionIfPending();
+        this._updateClip();
+        this._updateLayerVisibility();
+      };
+      this._comparisonMapHandler = buildWhenReady;
+      this._map.on('styledata', buildWhenReady);
+    }
   }
 
   private _createComparisonMap(): void {
@@ -1868,7 +1884,7 @@ export class SwipeControl implements IControl {
    * Sets up synchronization between main map and comparison map.
    */
   private _setupMapSync(): void {
-    if (!this._map || !this._comparisonMap) return;
+    if (!this._map || !this._comparisonMap || this._syncMoveHandler) return;
 
     this._syncMoveHandler = () => {
       if (this._isSyncing || !this._comparisonMap) return;

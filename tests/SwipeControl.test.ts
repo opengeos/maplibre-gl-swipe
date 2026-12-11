@@ -697,6 +697,68 @@ describe('SwipeControl', () => {
       )._onDragStart(new MouseEvent('mousedown'));
       expect(handler).not.toHaveBeenCalled();
     });
+
+    it('hides the slider and defers comparison map creation when mounted with active: false', () => {
+      const makeMockMap = () => {
+        const container = document.createElement('div');
+        container.getBoundingClientRect = () => ({
+          width: 800,
+          height: 600,
+          top: 0,
+          left: 0,
+          bottom: 600,
+          right: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        });
+        return {
+          getContainer: () => container,
+          getCanvas: () => document.createElement('canvas'),
+          getStyle: () => ({
+            layers: [
+              { id: 'layer1', type: 'fill', source: 'source1' },
+              { id: 'layer2', type: 'raster', source: 'source2' },
+            ],
+            sources: { source1: { type: 'geojson' }, source2: { type: 'raster' } },
+          }),
+          getCenter: () => ({ lng: 0, lat: 0 }),
+          getZoom: () => 5,
+          getBearing: () => 0,
+          getPitch: () => 0,
+          getProjection: () => ({ type: 'mercator' }),
+          setProjection: vi.fn(),
+          getLayoutProperty: () => 'visible',
+          setLayoutProperty: vi.fn(),
+          isStyleLoaded: () => true,
+          jumpTo: vi.fn(),
+          resize: vi.fn(),
+          addControl: vi.fn(),
+          removeControl: vi.fn(),
+          hasControl: () => true,
+          on: vi.fn(),
+          once: vi.fn(),
+          off: vi.fn(),
+          remove: vi.fn(),
+        };
+      };
+
+      const createMap = vi.fn(() => makeMockMap() as never);
+      const ctrl = new SwipeControl({ active: false, collapsed: true, createMap });
+      const hostMap = makeMockMap();
+      ctrl.onAdd(hostMap as never);
+
+      const slider = (ctrl as unknown as { _slider?: HTMLElement })._slider;
+      expect(slider?.style.display).toBe('none');
+      expect(createMap).not.toHaveBeenCalled();
+
+      ctrl.setActive(true);
+      expect(slider?.style.display).toBe('');
+      expect(slider?.classList.contains('swipe-slider-locked')).toBe(false);
+      expect(createMap).toHaveBeenCalledTimes(1);
+
+      ctrl.onRemove();
+    });
   });
 
   describe('comparison overlay stacking', () => {
